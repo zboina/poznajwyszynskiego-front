@@ -11,6 +11,7 @@ use App\Service\RagCache;
 use App\Service\RagHistory;
 use App\Service\SettingsService;
 use Doctrine\ORM\EntityManagerInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -28,6 +29,7 @@ class RagController extends AbstractController
         private EntityManagerInterface $em,
         private RagCache $cache,
         private RagHistory $history,
+        private LoggerInterface $logger,
     ) {}
 
     /**
@@ -47,6 +49,24 @@ class RagController extends AbstractController
         $this->em->persist($rq);
         $this->em->flush();
         return $rq;
+    }
+
+    /**
+     * Oddaje kredyt za pytanie, na które model nie odpowiedział. Kredyt pobieramy
+     * przed generacją, żeby kilka pytań wysłanych naraz nie przekroczyło puli —
+     * dlatego przy porażce trzeba go jawnie zwrócić.
+     *
+     * @return bool czy cokolwiek oddano (konta bez limitu nie płacą)
+     */
+    private function refund(?User $user, ?RagQuery $rq): bool
+    {
+        if (!$user instanceof User || !$rq instanceof RagQuery || $rq->getCreditsCost() === 0) {
+            return false;
+        }
+        $user->addAiCredits($rq->getCreditsCost());
+        $rq->refundCredits();
+        $this->em->flush();
+        return true;
     }
 
     /** Uzupełnia wpis o realne zużycie modelu (tokeny + koszt USD). */
@@ -210,17 +230,34 @@ class RagController extends AbstractController
                 $full .= $tok;
                 $emit('token', ['t' => $tok]);
             });
-            $emit('done', []);
 
             // Uzupełnij wpis o realne zużycie (tokeny + koszt USD z OpenRouter).
             $this->recordUsage($rq, $usage);
 
+            // Model nic nie zwrócił (błąd dostawcy, brak środków, przekroczony czas).
+            // Dotąd czytelnik dostawał puste pole i tracił kredyt — teraz go odzyskuje
+            // i widzi, co się stało. Nic nie trafia do cache ani do historii.
+            if (trim($full) === '') {
+                $refunded = $this->refund($user, $rq);
+                $this->logger->warning('Asystent: model {model} nie zwrócił odpowiedzi ({error}); zwrot kredytu: {refunded}', [
+                    'model' => $usage['model'] ?? '?',
+                    'error' => $usage['error'] ?? 'pusta odpowiedź',
+                    'refunded' => $refunded ? 'tak' : 'nie',
+                ]);
+                $emit('error', [
+                    'message' => $refunded
+                        ? 'Nie udało się teraz przygotować odpowiedzi. Pytanie nie zostało policzone — spróbuj ponownie za chwilę.'
+                        : 'Nie udało się teraz przygotować odpowiedzi. Spróbuj ponownie za chwilę.',
+                    'refunded' => $refunded,
+                ]);
+                return;
+            }
+            $emit('done', []);
+
             // Persist for next time (first write wins) + zapisz w historii konta.
-            if (trim($full) !== '') {
-                $this->cache->put($question, $volumeId, $full, $prep['citations']);
-                if ($rq) {
-                    $this->history->attach($rq, $question, $volumeId, $full, $prep['citations']);
-                }
+            $this->cache->put($question, $volumeId, $full, $prep['citations']);
+            if ($rq) {
+                $this->history->attach($rq, $question, $volumeId, $full, $prep['citations']);
             }
         });
 

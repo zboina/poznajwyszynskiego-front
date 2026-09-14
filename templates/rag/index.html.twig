@@ -555,6 +555,12 @@
         credits = Math.max(0, credits - 1);
         renderAskability();
     }
+    // Serwer oddaje kredyt, gdy model nie zwrócił odpowiedzi — licznik wraca razem z nim.
+    function refundCredit() {
+        if (unlimited) return;
+        credits += 1;
+        renderAskability();
+    }
 
     // Auto-follow the stream only when the reader is already near the bottom,
     // so we never yank the page while they're reading earlier text.
@@ -747,6 +753,7 @@
 
         let acc = '';
         let citations = [];
+        let spent = false;
         let url = '/asystent/strumien?q=' + encodeURIComponent(question);
         if (scopeVolume) url += '&volume=' + encodeURIComponent(scopeVolume);
         const es = new EventSource(url);
@@ -766,7 +773,7 @@
             // from what the answer actually cites (avoids "no answer" + sources).
             citations = JSON.parse(e.data).citations || [];
             // Non-empty citations ⇒ the server is calling the LLM and spends a credit.
-            if (citations.length) spendCredit();
+            if (citations.length) { spendCredit(); spent = true; }
             refs.statusEl.lastChild.textContent = ' Przygotowuję odpowiedź…';
         });
         es.addEventListener('token', e => {
@@ -779,7 +786,13 @@
         es.addEventListener('error', e => {
             refs.statusEl.style.display = 'none';
             let m = 'Wystąpił błąd połączenia.';
-            try { if (e.data) m = JSON.parse(e.data).message || m; } catch (_) {}
+            try {
+                if (e.data) {
+                    const d = JSON.parse(e.data);
+                    m = d.message || m;
+                    if (d.refunded && spent) { refundCredit(); spent = false; }
+                }
+            } catch (_) {}
             if (!acc) refs.answerEl.innerHTML = '<span class="text-danger">' + esc(m) + '</span>';
             finish();
         });

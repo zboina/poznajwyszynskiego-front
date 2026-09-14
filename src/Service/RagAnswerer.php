@@ -105,7 +105,7 @@ class RagAnswerer
     /**
      * Stream tokens from the local model. $onToken is called with each text delta.
      */
-    /** @return array usage = {model, inputTokens, outputTokens, costUsd} */
+    /** @return array usage = {model, inputTokens, outputTokens, costUsd, error: ?string} */
     public function streamChat(string $system, string $user, callable $onToken): array
     {
         return $this->useOpenRouter()
@@ -158,6 +158,7 @@ class RagAnswerer
             },
         ]);
         curl_exec($ch);
+        $usage['error'] = $this->streamError($ch, $buffer);
         curl_close($ch);
 
         return $usage;
@@ -351,9 +352,34 @@ class RagAnswerer
             },
         ]);
         curl_exec($ch);
+        $usage['error'] = $this->streamError($ch, $buffer);
         curl_close($ch);
 
         return $usage;
+    }
+
+    /**
+     * Opis nieudanego strumienia do logów — null, gdy dostawca odpowiedział poprawnie.
+     *
+     * Przy błędzie (zły klucz, brak środków, nieznany model, limit) dostawca zwraca
+     * zwykły JSON zamiast strumienia, więc nie pada żaden token i odpowiedź jest pusta.
+     * Bez tego opisu jedynym śladem byłaby pusta odpowiedź u czytelnika.
+     */
+    private function streamError(\CurlHandle $ch, string $unparsed): ?string
+    {
+        $curlError = curl_error($ch);
+        if ($curlError !== '') {
+            return $curlError;
+        }
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        if ($code === 200) {
+            return null;
+        }
+        // OpenRouter: {"error": {"message": …}}, Ollama: {"error": "…"}.
+        $error = json_decode(trim($unparsed), true)['error'] ?? null;
+        $message = is_array($error) ? ($error['message'] ?? null) : $error;
+
+        return 'HTTP ' . $code . (is_string($message) ? ': ' . mb_substr($message, 0, 200) : '');
     }
 
     private function openRouterHeaders(): array

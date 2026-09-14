@@ -98,6 +98,9 @@ class RagQuery
     public function getQuestion(): ?string { return $this->question; }
     public function isCached(): bool { return $this->cached; }
     public function getCreditsCost(): int { return $this->creditsCost; }
+
+    /** Pytanie bez odpowiedzi nie kosztuje — wpis zostaje w logu, ale bez pobranego kredytu. */
+    public function refundCredits(): static { $this->creditsCost = 0; return $this; }
     public function getModel(): ?string { return $this->model; }
     public function getInputTokens(): int { return $this->inputTokens; }
     public function getOutputTokens(): int { return $this->outputTokens; }
